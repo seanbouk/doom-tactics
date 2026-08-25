@@ -248,7 +248,7 @@ WAD ──> extract ──> geometry.json ──> nodebuild ──> level.bin
 
 - [ ] `omgifol` extraction → JSON (grows out of the Phase 3 minimal exporter; hand-*editable* for fixing a broken map, never hand-*authored*)
 - [ ] Own node builder in Python. **Do not ship Doom's nodes** (Phase 3 borrows them to get moving; this replaces that)
-- [ ] Emit the **movement graph / LOS data** once §8 decides what that is — the pipeline is where it lives
+- [ ] Emit the **hidden enemy navigation graph** (subsector adjacency) and per-sector floor heights for stepped movement — §8. Nothing grid-shaped
 - [ ] Merge collinear segs; drop REJECT and BLOCKMAP entirely
 - [ ] Quantise to 16-bit fixed point; verify nothing degenerates
 - [ ] Precompute per-seg constants the renderer would derive at runtime — normals, lengths, texture stepping bases. Every cycle moved into Python is a cycle the Lynx doesn't spend
@@ -319,16 +319,18 @@ Either way:
 
 ---
 
-## Phase 7 — Encounter screen
+## Phase 7 — Encounter screen (engagement resolution)
 
-**Not a real render.** It's a plausible backdrop plus a large sprite. Designed **portrait** from day one — 102 wide, 160 tall: a tall frame suits a standing figure and leaves room below for text/dice/results. (Rendering strategy only — the *design* is open, see §8.)
+**Not a real render, and not a menu.** It shows the dice resolving for choices already made on the map (see §8). Portrait: enemies as a row of sprites in the top two-thirds, the shrinking dice pile beneath, results text at the bottom.
 
 - [ ] Backdrop from sector properties — wall texture, floor colour, light level — as a couple of large scaled sprites. Suzy's stretch does the perspective free
-- [ ] Enemy blitted at whatever size reads well, independent of actual distance
+- [ ] Every enemy drawn into the engagement, blitted at whatever size reads well, independent of actual distance. 1v3 must fit; size by count
 - [ ] Cost: a handful of blits, a few ms. Re-running BSP from a synthetic camera would be hundreds of ms *and look worse*, because a real render of an enemy across the room is a small ambiguous blob
-- [ ] **Transition:** palette fade (walk 16 entries toward black over 4–5 frames, swap DISPADR, walk back) or a blitter zoom — enemy sprite scaling up across a few frames. Either sells the cut as cinematic
-- [ ] Animation via hardware scaling: an attack lunge is one sprite with a changing size value, not a drawn sequence
-- [ ] Budget **8–12 frames of art per unit type**; let scale, flip, position offset and a palette flash on impact do the rest
+- [ ] **Dice as the animation.** To-hit → to-wound → save, each stage a row of D6 sprites that resolve and drop out; ~0.3s per stage, whole engagement 5–10s, A button skips to the result
+- [ ] **Transition:** palette fade (walk 16 entries toward black over 4–5 frames, redraw, walk back) or a blitter zoom — enemy sprite scaling up across a few frames. Either sells the cut as cinematic
+- [ ] Reactions via hardware scaling: an attack lunge is one sprite with a changing size value, not a drawn sequence; palette flash on impact; dead enemies drop out of the row
+- [ ] Budget **6–10 frames of art per unit type**; let scale, flip, position offset and palette do the rest
+- [ ] Return actions: each surviving enemy resolves the same pipeline against the player; health/armour/ammo readout updates live
 
 **Target:** ~15fps. Sprite blitting is the one thing this hardware is unambiguously fast at.
 
@@ -362,7 +364,7 @@ CPU cost is a non-issue: a tracker player is ~1000–1500 cycles per tick, under
 
 Only after rendering is proven.
 
-- [ ] Turn structure, unit roster, action economy
+- [ ] Turn structure, AP economy, overwatch/jam rules — Space Hulk translated to proximity, see §8
 - [ ] Fixed logic tic decoupled from render (steal Doom's architecture, not its 35Hz). Tic rate = the Phase 2 refresh ÷ 2 or ÷ 3 — never a number assumed in advance
 - [ ] **Save format designed against the ~1KB EEPROM ceiling**, not retrofitted. Confirm which EEPROM type the build declares
 - [ ] Cart streaming at turn boundaries
@@ -386,7 +388,7 @@ Only after rendering is proven.
 | RAM exhausted by level data | 3/4 | More aggressive offline merging; smaller clusters; stream per-room |
 | Display interpolation softens 1px | 2 | Scaled 2× map buffer (already the plan) |
 | HBlank palette tricks fail on LCD mod | 2/8 | Test in Phase 2; sky gradient is optional |
-| Game-design decisions (§8) made late and invalidate pipeline output | 4 | Decide movement model before Phase 4 emits final formats |
+| Game-design decisions (§8) shift and invalidate pipeline output | 4 | Movement model is decided (stepped, proximity rules, hidden nav graph); remaining opens don't change formats |
 | Music jitter from long blits | 9 | Chunked rendering (do this regardless) |
 | Cycle estimates wrong by 2× | all | Phase 1 harness before anything else. Emulator Suzy timing is known-wrong in both directions — never quote it |
 
@@ -418,15 +420,36 @@ Fine for a personal build on your own cart regardless. Resolve before any public
 
 ---
 
-## 8. Open game-design decisions (acknowledged, deliberately deferred)
+## 8. Game design — decisions and what's still open
 
-We are learning the hardware while we plan, and there is a lot to learn — so these are **not decided here**, but they must be decided before the pipeline's output formats freeze (Phase 4), because each one changes what the converter emits.
+We are learning the hardware while we plan, so these are pinned only as far as they need to be for the pipeline's output formats (Phase 4). Everything here is provisional until the spike has been played with.
 
-- **Movement model.** Doom geometry is continuous; tactics needs discrete positions. Waypoint graph? Grid overlay? Sector-as-tile? Decides what "a move" is, how many 3D re-renders it costs, and what Phase 4 emits
-- **Units in the first-person view.** Currently units exist only on the encounter screen. If the player can't see what they're about to walk into, the 3D view is scenery. Billboard sprites drawn in painter's order between the wall segs (the BSP already sorts them) is cheap and fits the Suzy renderer — but it isn't in the plan yet
-- **Line of sight / range.** BSP trace is fine (we dropped REJECT), but LOS rules are a game-design question first
-- **Encounter screen design.** Warhammer-lineage; probably borrowing from something else too. Not landed. Phase 7 describes a *rendering* strategy, not a *design* — revisit both together
-- **Turn structure, action economy, roster size** — Phase 10 lists them; none are designed
+### Decided
+
+- **Model: Space Hulk, translated to proximity — no grid.** A grid overlay would change the map screen and navigation in a way we don't want. Space Hulk's squares are only its unit of distance and adjacency; Doom already has one (map units, 64 = one Doom "square"). Every rule becomes a distance or a line-of-sight test:
+
+  | Space Hulk | Here |
+  |---|---|
+  | Move 1 square = 1 AP | Step 64 units on the current heading = 1 AP; 45° turn cost to tune |
+  | Adjacent → melee | Within ~64 units |
+  | Range bands | Distance in units, bucketed short/long |
+  | Clear squares = can see | BSP LOS trace between the two points |
+  | Overwatch | Fires at anything that steps into LOS during the enemy turn; can jam |
+  | Blips | Enemies outside LOS shown on the map as blips |
+
+- **Movement: stepped first-person, 8 headings.** Dungeon Master / Eye of the Beholder feel; the "no real-time movement, intermediate frames read as a camera move" cut in §1 already assumed this. Player position is a free point in Doom coordinates, moved by fixed steps and turns, collided against the BSP. The map stays a true Doom floorplan
+- **Enemy AI paths on a hidden navigation graph** emitted by the pipeline from subsector adjacency. The player never sees it, so it does not touch the map's feel. Phase 4 emits: nav graph, sector floor heights, and nothing grid-shaped
+- **Attributes: Doom's four, nothing added.** Health = Wounds; Armour = Save (absorbs a share of damage and degrades — Doom already does this); Weapon = Strength / AP / Attacks (pistol 1 attack, shotgun several at short range, chaingun many at poor accuracy, rocket one huge blast); Ammo = the thing that makes firing a decision. Enemies each get Toughness, Wounds, weapon, behaviour — Doom's bestiary already is a roster (zombieman weak-ranged, imp medium, pinky fast melee-tough, baron boss)
+- **Combat resolution: the Warhammer three-roll pipeline, all D6.** Roll to hit (per attack, vs skill) → roll to wound (per hit, Strength vs Toughness) → save (per wound, armour worsened by AP) → failed saves subtract Health. The pleasure is watching the pile of dice shrink stage by stage; show it
+- **Engagements, not duels.** Declaring an attack — or being attacked — opens an engagement that draws in **every enemy with LOS to both parties**. Often 1v3 in an ambush room; that is the point of E1M1's layout
+- **No choices inside the encounter. Keep it snappy.** Weapon and target were chosen on the map screen; the encounter screen is resolution only. Attacker fires first, dice resolve visibly with the target reacting, then every enemy drawn in takes its return action (melee if adjacent, fire if ranged), then back to the map. Five to ten seconds, skippable
+
+### Still open
+
+- Exact AP economy per turn, turn cost, overwatch and jam rules — tune in Phase 10 by playing
+- **Units in the first-person view.** Enemies must appear in the 3D view (billboard sprites in painter's order between wall segs — the BSP already sorts them) or the view is scenery; blips-vs-visible follows LOS. Not costed yet
+- Squad or solo? Space Hulk is a squad game; Doom is one marine. Solo is simpler on every axis (one 3D viewpoint, one save image) and is the default until something argues otherwise
+- Level progression, save cadence, what a "mission" is on E1M1
 
 ---
 
