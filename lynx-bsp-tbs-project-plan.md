@@ -27,7 +27,7 @@ The key structural insight the whole project rests on: **the expensive view is t
 
 ### Deliberate scope cuts
 
-- **Flat-shaded floors and ceilings.** Solid colour per sector, blitted as background sprites. Visplanes are pure CPU across most of the screen with no Suzy primitive — they would dominate the frame and they are the least visually important thing at 160×102.
+- **Flat-shaded floors and ceilings.** Solid colour per sector, blitted as background sprites. Doom-style visplanes are pure CPU; as STRETCH/TILT trapezoids per seg (Phase 3) they cost one Suzy sprite each and are the least visually important thing at 102×160 anyway.
 - **Walls drawn by Suzy, not the CPU — one sprite per wall segment.** In portrait, a screen column is a Suzy row, so a perspective wall is a single sprite with STRETCH (height change per column) and TILT (top-edge slope). The CPU does BSP traversal and two endpoint projections per seg; per-pixel work is Suzy's. See Phase 3. Landscape per-column strips are fallback one; software affine mapping is fallback two.
 - **Original art and original music.** Doom's textures are 8bpp/256-colour and must be redrawn for 2bpp anyway. Music is the most legally exposed asset (Bobby Prince's compositions are copyrighted separately from the GPL'd engine source) — see §10.
 - **No real-time movement.** Stepped, turn-based. Intermediate frames for a move can run at 5fps and read as a camera move rather than lag.
@@ -381,7 +381,7 @@ Only after rendering is proven.
 | Shared-screen map strip too small to be useful | 3/6 | Layout B (switched screens) — costs a page and the switching logic, nothing else |
 | CPU side of the frame (BSP + divides + SCB emission in C) dominates | 3 | asm inner loops; precompute per-seg constants offline; llvm-mos if Phase 0 chose it |
 | LCD mod tears at chosen refresh | 2 | BennVenn IPS is clean at 59–60Hz per laoo's thread; confirm with fps_test; hold 60 |
-| Column-major textures blow RAM | 3 | 4-wide strips, 32×32 textures, fewer wall types |
+| Texture RAM over budget | 3/8 | 32×32 textures, fewer wall types; portrait already cut this to ~550 bytes each |
 | RAM exhausted by level data | 3/4 | More aggressive offline merging; smaller clusters; stream per-room |
 | Display interpolation softens 1px | 2 | Scaled 2× map buffer (already the plan) |
 | HBlank palette tricks fail on LCD mod | 2/8 | Test in Phase 2; sky gradient is optional |
@@ -422,7 +422,7 @@ Fine for a personal build on your own cart regardless. Resolve before any public
 We are learning the hardware while we plan, and there is a lot to learn — so these are **not decided here**, but they must be decided before the pipeline's output formats freeze (Phase 4), because each one changes what the converter emits.
 
 - **Movement model.** Doom geometry is continuous; tactics needs discrete positions. Waypoint graph? Grid overlay? Sector-as-tile? Decides what "a move" is, how many 3D re-renders it costs, and what Phase 4 emits
-- **Units in the first-person view.** Currently units exist only on the encounter screen. If the player can't see what they're about to walk into, the 3D view is scenery. Billboard sprites clipped against a 160-byte per-strip depth array is cheap and fits the Suzy-column renderer — but it isn't in the plan yet
+- **Units in the first-person view.** Currently units exist only on the encounter screen. If the player can't see what they're about to walk into, the 3D view is scenery. Billboard sprites drawn in painter's order between the wall segs (the BSP already sorts them) is cheap and fits the Suzy renderer — but it isn't in the plan yet
 - **Line of sight / range.** BSP trace is fine (we dropped REJECT), but LOS rules are a game-design question first
 - **Encounter screen design.** Warhammer-lineage; probably borrowing from something else too. Not landed. Phase 7 describes a *rendering* strategy, not a *design* — revisit both together
 - **Turn structure, action economy, roster size** — Phase 10 lists them; none are designed
