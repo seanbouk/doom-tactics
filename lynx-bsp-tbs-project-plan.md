@@ -1,7 +1,7 @@
 # Atari Lynx BSP Tactics — Project Plan
 
 **Target hardware:** Atari Lynx Mk2, modern LCD mod, RetroHQ GameDrive flashcart
-**Toolchain:** cc65 (`lynx` target) + 6502 asm, Mednafen for iteration, real hardware for truth
+**Toolchain:** cc65 (`lynx` target) + 6502 asm (llvm-mos to be evaluated in Phase 0), Felix/GearLynx for iteration, real hardware for truth
 **Status:** planning — nothing built yet
 
 ---
@@ -99,7 +99,9 @@ The single most important number in this entire plan is **how long one BSP frame
 **Goal:** prove code written on the desktop runs on the actual Lynx.
 
 - [ ] Install cc65, confirm `lynx` target builds
-- [ ] Mednafen + `lynxboot.img` running
+- [ ] **Evaluate llvm-mos as an alternative.** It targets the Lynx, jum's 2026 Suzy speed tests were built with it, and it generates far better code than cc65. Precedent for cc65 being *enough*: Luchsenstein 3D (obschan, 2013) is a raycaster in cc65 C with ~20% inline asm and players put it at 20–30fps. Pick one in Phase 0 and don't revisit
+- [ ] Emulator: **Felix or GearLynx**, not Handy/Mednafen. 42Bastian (July 2026): "most accurate emulator as of today is GearLynx, next Felix. Least Handy (and derivatives)". Handy-family Suzy timing is ~2× slow at scale 1 and wrong in the other direction when scaling; laoo reports real Suzy is faster than Felix too. **No emulator number is a Suzy number** — only the Phase 1 harness on metal is
+- [ ] `lynxboot.img` for whichever emulator
 - [ ] Clone the cc65 blank project template, build unmodified
 - [ ] `.lnx` header set to **1024-byte blocks / 256KB** — the homebrew standard. Wrong block size is the classic "boots in emulator, black screen on hardware" failure
 - [ ] Copy to GameDrive SD, boot on the Mk2
@@ -113,7 +115,7 @@ The single most important number in this entire plan is **how long one BSP frame
 
 You cannot optimise what you cannot measure, and every cycle estimate in this conversation is extrapolation, not measurement. Some are probably wrong by 2×.
 
-- [ ] Timer-based profiler: spare Mikey timer on a 1µs source, read before/after a section, report tick counts
+- [ ] Timer-based profiler: spare Mikey timer on a 1µs source, read before/after a section, report tick counts. **Start from jum's `sprite_tests.zip`** (AtariAge "Sprite Speed Tests") — it already measures Suzy draws in hblanks on hardware; and **laoo's `SuzyTiming`** (github.com/laoo/SuzyTiming) shows how much Suzy paints in N µs before an interrupt reclaims the bus, which is exactly the chunked-SPRGO question
 - [ ] Raster bar: write a different value to palette entry 0 at section boundaries; the split position on screen shows visually where time goes. Ten minutes to implement, immediately readable
 - [ ] On-screen frame time readout
 
@@ -126,7 +128,7 @@ You cannot optimise what you cannot measure, and every cycle estimate in this co
 Answers questions that constrain art direction. **The 2-bit display mode is no longer load-bearing** (see Phase 5) — it is a curiosity test, not a gate.
 
 - [ ] **Interpolation test.** Draw 1px lines, alternating-pixel checkerboards, 2px lines. Does the mod's scaler soften single pixels? Informs how thick map lines should read on screen
-- [ ] **Refresh rate.** Lynx refresh is programmable — the spec gives timer values for 50Hz and 60Hz (timer 0 = 158 @ 1µs, timer 2 = 104, PBKUP 41 for 60Hz; PBKUP 49 for 50Hz), max is ~78.7Hz, and cc65's TGI offers 50/60/75. Commercial games span the whole range and they all play fine on this unit's LCD mod, so **refresh choice is low-risk on this hardware**. Measure the CPU freed at 50 vs 60 vs 75 (video DMA steals bus cycles) and pick; every "fps" target in this plan is then *refresh ÷ N*
+- [ ] **Refresh rate — find the LCD mod's sweet spot, don't chase CPU headroom.** The Lynx refresh is programmable (spec: 50Hz PBKUP 49; 60Hz timer 0 = 158 @ 1µs, timer 2 = 104, PBKUP 41; max ~78.7Hz; cc65 TGI offers 50/60/75). The original panel had no tearing at any rate because data rate = display rate. **Replacement panels run at their own fixed rate and tear when the Lynx doesn't match it** (AtariAge, laoo 2023–24): McWill LCD tears at every Lynx rate, least around ~55Hz, VGA-out is clean at 60; BennVenn IPS is clean only in the 59–60Hz band; an older BennVenn TFT was clean everywhere; and every panel — original included — shows video-DMA artefacts at 78Hz+. Commercial games run ~60Hz, so "all my games look fine" doesn't cover 50 or 75. Run **laoo's `fps_test.lyx`** (source in the thread) on this unit, find the tearing-free band, and set the refresh there — expect ~60. Tearing only matters for the rotating map; the static 3D view doesn't care. Every "fps" target in this plan is then *refresh ÷ N*
 - [ ] **HBlank palette swap test.** Known to flicker or fail on LCD replacement mods (the original panel's slow response hid the artefacts). Test before Phase 8 relies on it
 - [ ] Palette sweep — confirm the 12-bit range resolves cleanly on the modern panel
 - [ ] *(Optional, 20 min)* 2-bit mode: set DISPCTL bit 2 low, fill a buffer by hand, look. **Mednafen does not emulate this mode** — its display loop always decodes 4-bit nibbles — so it can only be tested on metal. We don't depend on it
@@ -145,18 +147,34 @@ Answers questions that constrain art direction. **The 2-bit display mode is no l
 
 A perspective-projected wall column is exactly a 1-pixel-wide sprite with vertical scaling — which Suzy does in hardware (SPRVSIZ, 8.8 fixed), with screen clipping for free and a per-sprite pen palette (= distance shading, also free). So the CPU does **BSP traversal + projection only** and emits SCBs; Suzy does every pixel.
 
-Cost model from Mednafen's Suzy emulation (`SPR_RDWR_CYC` = 3 ticks @ 16MHz per Suzy RAM access; **emulator model, not measurement — Phase 1 verifies, and the AtariAge "Sprite Speed Tests" / "Suzy Timing" threads have real-hardware numbers to cross-check**):
+Cost model from **real-hardware measurements** (jum, AtariAge "Sprite Speed Tests", July 2026, Lynx II; 1 hblank ≈ 159µs at 60Hz):
 
-| Item | Suzy accesses | ≈ time |
-|---|---|---|
-| SCB fetch (ctl + pos + size, palette reused) | 15 | ~3µs |
-| SCB fetch with palette reload | 23 | ~4.5µs |
-| Source line init + packed data read | ~4 per source line | ~0.75µs |
-| Pixel write (read-modify-write nibble) | 2 | ~0.375µs |
-| **One 64-texel column drawn 100px tall** | | **~90µs** |
-| **160 columns, ceiling+wall+floor strips each** | | **~10–15ms before overdraw** |
+| Measured | hblanks | ≈ time | Implication |
+|---|---|---|---|
+| Full-screen 160×102 4bpp sprite, no collision | 24 | 3.8ms | **~0.23µs per destination pixel** |
+| Same, 2bpp source | 20 | 3.2ms | 2bpp textures are ~15% cheaper to draw as well as smaller |
+| Same, with collision buffer writes | 39 | 6.2ms | collision costs +60% → **nocollide, always** |
+| 1×1 sprite scaled to full screen (CLS) | 19 | 3.0ms | screen clear / flat fill cost |
+| 160×1 scaled to full screen | 23 | 3.7ms | **vertical scaling re-reads the source line per destination line** — cost is destination-bound, not source-bound |
+| 8×102 scaled to full screen | 19 | 3.0ms | horizontal scaling does save source reads |
+| Long SCB (HVST + palette) vs short | 25 vs 23 | | per-sprite overhead is small; palette reload per strip is affordable |
+| Ten 20×102 sprites (X-scale 0.125 of a 160-wide source) | 74 | 11.7ms | source reads still cost when the source is wider than the output — keep strips narrow |
 
-Even if the model is 3× optimistic that is ~40ms against a 500ms budget. The equivalent software path (16K pixels × ~40 CPU cycles at ~3.2M cycles/s) is ~200ms *before* texture sampling. This is the primary approach; software affine mapping is the fallback.
+Emulators are wrong here in both directions (Handy/Mednafen ~2× slow at scale 1, faster than hardware when downscaling), so these are the numbers to plan against until Phase 1 replaces them.
+
+Applied to this renderer, 4-wide strips, average wall 60px tall on a 102px screen:
+
+| | Sprites | Dest pixels | ≈ time |
+|---|---|---|---|
+| Wall strips | 40 | 40 × 4 × 60 = 9.6K | ~2.2ms |
+| Ceiling + floor fills | 80 | 40 × 4 × 42 = 6.7K | ~1.6ms |
+| Per-sprite overhead @ ~5µs | 120 | | ~0.6ms |
+| **Frame, no overdraw** | | | **~4.5ms** |
+| **With 2–3× painter's overdraw** | | | **~10–13ms** |
+
+Against a 500ms latency budget, Suzy is not the constraint. The constraint moves to the **CPU side**: BSP traversal, projection divides, and SCB emission in cc65 — which is why Phase 3 times CPU and Suzy separately. The equivalent software rasteriser (16K pixels × ~40 CPU cycles at ~3.2M cycles/s) is ~200ms *before* texture sampling. Suzy columns are the plan; software affine mapping is the fallback.
+
+**Precedent:** John Carmack, on the cancelled official Wolfenstein 3D for Lynx, said he had planned to run the Lynx *vertically* "to make efficient use of the scaling hardware for column stretching" (via 108 Stars, AtariAge, May 2013). Same idea, one axis over — he'd have used STRETCH across rotated rows; we use SPRVSIZ per column strip because a turn-based game doesn't want the portrait grip.
 
 Design consequences, all to be tested here:
 
@@ -166,7 +184,7 @@ Design consequences, all to be tested here:
 - [ ] **SCB ring + chunked SPRGO.** 480 SCBs × 15 bytes is 7KB — don't build the whole frame's SCB list. Ring of ~16–32 SCBs, fire SPRGO per chunk, refill while waiting. This *is* the "chunk the renderer so interrupts breathe" requirement from §2; it falls out for free
 - [ ] **Collision off** (SPRCOLL bit 5 / SPRSYS nocollide). Otherwise every sprite writes the collision buffer we've reclaimed
 - [ ] **Math unit ordering:** projection divides must complete and be read *before* each SPRGO — the blitter clobbers pending math (landmine #3). Compute a chunk's worth of columns, then blit
-- [ ] Far walls: VSIZ < 1.0 still walks every source line, so a distant 64-texel column costs ~64 line reads to draw ~10 rows. If this dominates, add a half-height mip per texture (another 25% RAM) — measure first
+- [ ] Far walls: jum's 160×1 test shows Suzy re-reads source per *destination* line, so a short far column is cheap — cost tracks pixels on screen, not texels. Mips are probably unnecessary; confirm on the harness rather than assume
 
 ### Steps
 
@@ -230,7 +248,7 @@ The screen that actually needs framerate, and the cheap one.
 - [ ] Bounding-box cull against the viewport before transforming
 - [ ] sin/cos tables; Suzy multiply for the products
 - [ ] Cohen–Sutherland clipping per segment
-- [ ] Clear the small buffer with a CPU fill (1.3KB — trivial); clearing is no longer a Suzy job
+- [ ] Clear the small buffer with a CPU fill (1.3KB — trivial). The 2× blit overwrites the whole map page so it needs no clear; if one is ever needed, a 1×1 scaled sprite is the fastest CLS (19 hblanks measured)
 
 **Target:** full rotation at refresh ÷ 2 (e.g. 30fps at 60Hz, 37.5 at 75Hz). Measure it.
 
@@ -249,7 +267,7 @@ map source B    ~1300
 ```
 
 - [ ] All buffer addresses **4-byte aligned** (DISPADR ignores low 2 bits)
-- [ ] Switch DISPADR in vblank off a timer 2 interrupt. DISPCTL no longer changes between screens (everything is 4-bit), which removes the top-half/bottom-half depth-split failure mode entirely
+- [ ] Switch DISPADR in vblank off a timer 2 interrupt. Note vblank sync only eliminates tearing the *Lynx* introduces; the LCD mod's own tearing (Phase 2) is outside our control, which is another reason the fast-moving screen is the low-detail one. DISPCTL no longer changes between screens (everything is 4-bit), which removes the top-half/bottom-half depth-split failure mode entirely
 - [ ] Palette reload on each switch (32 bytes)
 - [ ] Invalidate the 3D cache only when a unit actually moves
 
@@ -313,14 +331,16 @@ Only after rendering is proven.
 | Risk | Phase | Mitigation |
 |---|---|---|
 | BSP frame >1.5s | 3 | Shrink viewport to 128×64 with static HUD; coarser subdivision; fewer columns |
-| Suzy per-column cost model wrong by >3× | 1/3 | Wider strips; software affine fallback; cross-check against AtariAge measured numbers before Phase 3 |
+| Suzy per-column cost model wrong by >3× | 1/3 | Now anchored to jum's hardware measurements (~0.23µs/px); residual risk is per-sprite overhead, unmeasured — Phase 1 isolates it. Wider strips; software affine fallback |
+| CPU side of the frame (BSP + divides + SCB emission in C) dominates | 3 | asm inner loops; precompute per-seg constants offline; llvm-mos if Phase 0 chose it |
+| LCD mod tears at chosen refresh | 2 | laoo's fps_test finds the panel's clean band; map screen is the only one that cares |
 | Column-major textures blow RAM | 3 | 4-wide strips, 32×32 textures, fewer wall types |
 | RAM exhausted by level data | 3/4 | More aggressive offline merging; smaller clusters; stream per-room |
 | Display interpolation softens 1px | 2 | Scaled 2× map buffer (already the plan) |
 | HBlank palette tricks fail on LCD mod | 2/8 | Test in Phase 2; sky gradient is optional |
 | Game-design decisions (§8) made late and invalidate pipeline output | 4 | Decide movement model before Phase 4 emits final formats |
 | Music jitter from long blits | 9 | Chunked rendering (do this regardless) |
-| Cycle estimates wrong by 2× | all | Phase 1 harness before anything else |
+| Cycle estimates wrong by 2× | all | Phase 1 harness before anything else. Emulator Suzy timing is known-wrong in both directions — never quote it |
 
 ---
 
@@ -331,6 +351,11 @@ Only after rendering is proven.
 - **atarilynxdev.net** — community wiki
 - **AtariAge Lynx Programming forum** — where working music drivers and tooling get shared
 - **Chocolate Doom source** — cleanest renderer reference
+- **AtariAge "Sprite Speed Tests"** (jum, 2026) — the hardware Suzy numbers this plan uses; `sprite_tests.zip` attached
+- **AtariAge "Suzy Timing"** (laoo, 2025) — github.com/laoo/SuzyTiming; also laoo's Felix emulator
+- **AtariAge "How Lynx displays various framerates"** (laoo, 2023) — LCD-mod tearing per refresh rate; `fps_test.lyx` + source attached
+- **AtariAge "Luchsenstein 3D"** (obschan, 2013) — Lynx raycaster in cc65 C + ~20% asm; prior art and the Carmack column-stretching quote
+- **GearLynx / Felix** — the emulators to iterate in
 - **omgifol** — Python WAD library
 
 ---
