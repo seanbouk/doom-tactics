@@ -18,7 +18,7 @@ Three screens (portrait — 102 wide × 160 tall):
 | Screen | Depth | Buffers | Motion | Budget |
 |---|---|---|---|---|
 | First-person 3D | 4-bit | 1 (cached) | Static, redraw on move | **Latency**, not framerate. Target <500ms, accept up to ~1.5s |
-| Wireframe map | 4-bit, drawn via 2bpp half-res source (Phase 5) | region or page + 2 small source buffers | Rotates around a fixed player | **30fps** (refresh ÷ 2 at 60Hz) |
+| Wireframe map | 4-bit, drawn via 2bpp half-res source (Phase 5) | region or page + 2 small source buffers | Scrolls and rotates around a fixed player marker — **this is the movement control** | **30fps** (refresh ÷ 2 at 60Hz) |
 | Encounter | 4-bit | 2 (see Phase 6) | Animated sprites | ~15fps during combat |
 
 Whether the 3D view and the map share one portrait screen (102×100 view over a 102×60 map strip) or remain separate switched screens is **an open question the Phase 3 spike answers** — see Phase 6.
@@ -295,7 +295,7 @@ map source B     ~500
                 -----
                 ~9200   — no screen switching, no palette reloads, map always visible
 ```
-- [ ] The 3D region is written only on unit movement; the map strip is re-blitted every other frame
+- [ ] The 3D region is redrawn only when movement stops (or at 64-unit step boundaries); the map strip is re-blitted every other frame. Since the map is the movement control, seeing the 3D result update *while* you steer is a real argument for this layout
 - [ ] Encounter screen: draw over the whole page; re-render the 3D view on exit (one slow frame nobody notices)
 - [ ] One palette for everything — 16 pens shared between view, map and HUD. Art constraint; decide early
 
@@ -437,7 +437,7 @@ We are learning the hardware while we plan, so these are pinned only as far as t
   | Overwatch | Fires at anything that steps into LOS during the enemy turn; can jam |
   | Blips | Enemies outside LOS shown on the map as blips |
 
-- **Movement: stepped first-person, 8 headings.** Dungeon Master / Eye of the Beholder feel; the "no real-time movement, intermediate frames read as a camera move" cut in §1 already assumed this. Player position is a free point in Doom coordinates, moved by fixed steps and turns, collided against the BSP. The map stays a true Doom floorplan
+- **Movement: the map is the controller; the 3D view is the result.** Hold the d-pad and the **map scrolls and rotates smoothly at 30fps around a fixed player marker** — free heading, continuous position in Doom coordinates, collided against the BSP. "Steps" exist only as metering: **every 64 units travelled costs 1 AP**, and the 3D view re-renders when you stop (and at step boundaries during a long move, as the ~5fps intermediate frames from §1). Turning is free while stationary. The result *looks* like Dungeon Master stepping in the 3D window; the *input* never feels like it. The map stays a true Doom floorplan — no cells, no snapping
 - **Enemy AI paths on a hidden navigation graph** emitted by the pipeline from subsector adjacency. The player never sees it, so it does not touch the map's feel. Phase 4 emits: nav graph, sector floor heights, and nothing grid-shaped
 - **Attributes: Doom's four, nothing added.** Health = Wounds; Armour = Save (absorbs a share of damage and degrades — Doom already does this); Weapon = Strength / AP / Attacks (pistol 1 attack, shotgun several at short range, chaingun many at poor accuracy, rocket one huge blast); Ammo = the thing that makes firing a decision. Enemies each get Toughness, Wounds, weapon, behaviour — Doom's bestiary already is a roster (zombieman weak-ranged, imp medium, pinky fast melee-tough, baron boss)
 - **Combat resolution: the Warhammer three-roll pipeline, all D6.** Roll to hit (per attack, vs skill) → roll to wound (per hit, Strength vs Toughness) → save (per wound, armour worsened by AP) → failed saves subtract Health. The pleasure is watching the pile of dice shrink stage by stage; show it
@@ -448,7 +448,7 @@ We are learning the hardware while we plan, so these are pinned only as far as t
 
 - Exact AP economy per turn, turn cost, overwatch and jam rules — tune in Phase 10 by playing
 - **Units in the first-person view.** Enemies must appear in the 3D view (billboard sprites in painter's order between wall segs — the BSP already sorts them) or the view is scenery; blips-vs-visible follows LOS. Not costed yet
-- Squad or solo? Space Hulk is a squad game; Doom is one marine. Solo is simpler on every axis (one 3D viewpoint, one save image) and is the default until something argues otherwise
+- ~~Squad or solo?~~ **Solo Doomguy vs squads.** One player unit, one viewpoint, one save image; the enemy side comes in groups, which is what makes engagements 1vN
 - Level progression, save cadence, what a "mission" is on E1M1
 
 ---
